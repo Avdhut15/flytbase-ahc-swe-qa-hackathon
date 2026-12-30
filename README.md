@@ -1,196 +1,188 @@
-# FlytBase Cockpit
+# FlytBase Live Incident Response & Autonomous QA Platform
 
-A small drone cockpit that runs on your laptop with one command. It has a live
-map with docks and drones, a telemetry panel, a video feed, and a simulator that
-produces all of the data. You build your feature on top of it.
+A collaborative drone incident response workspace paired with an autonomous Playwright end-to-end testing, environmental fault-resilience, and blind bug-detection evaluation system.
 
-Everything runs in Docker. You do not need Node, npm or any account or API key.
-
-Two pages:
-
-| URL | Page | Use it for |
-|---|---|---|
-| http://localhost:4010 | **Cockpit** | The app you extend. Map, telemetry, video. |
-| http://localhost:4000/dashboard | **Control panel** | Add drones, take off, land, video on/off. Faults are tucked away at the bottom. |
-
-This page gets you running and through your first change. The control API,
-fault injection and socket protocol are in [docs/reference.md](docs/reference.md).
-If you are an AI coding agent, also read [AGENTS.md](AGENTS.md).
+Operators can create incidents, share a join link for multi-user coordination, exchange real-time messages and drone-linked observations, annotate a shared 3D Cesium map, monitor live drone telemetry freshness and WebRTC video streams, and review an auditable incident timeline. Alongside the application, an autonomous QA harness verifies multi-browser behaviour, infrastructure fault recovery, and regression detection without mocking core APIs or Socket.IO.
 
 ---
 
-## 1. Prerequisites
+## Project Context & Attribution
 
-You need four things on the machine. Nothing else.
+> This project was developed as part of a FlytBase Software Engineering hiring assignment. The initial starter repository and application structure were provided by FlytBase. This repository contains my extensions and implementation built on top of that starter.
 
-| Need | Details |
+- **Original starter repository:** [FlytBaseAILabs/flytbase-ahc-swe-qa-hackathon](https://github.com/FlytBaseAILabs/flytbase-ahc-swe-qa-hackathon)
+- **Note:** This repository reflects local development and testing work and has not been officially submitted to or evaluated by FlytBase.
+
+---
+
+## Features Implemented
+
+- **Incident creation and lifecycle management:** Create incidents with title, description, severity (`low`, `medium`, `high`, `critical`), coordinates, and creator name; list open and closed incidents in the lobby (`/incidents`).
+- **Join/leave and participant synchronization:** Join incidents via shareable `/incidents/:incidentId` links using `sessionStorage`-scoped participant identity; leaving marks participants inactive while preserving history, and rejoining reactivates existing records without creating duplicates.
+- **Creator-only close and reopen permissions:** Incident creation issues a high-entropy creator capability token whose SHA-256 hash is stored in SQLite. Share links omit this token so only the verified creator can close or reopen an incident (enforced on the backend with HTTP `403` for non-creators).
+- **Real-time messaging and observations:** Chronological incident feed distinguishing plain messages from drone-linked observations (`deviceId`), persisted in SQLite and synchronized via Socket.IO rooms.
+- **Shared map annotations:** Collaborative `marker` and `zone` (with radius) annotations rendered on the Cesium 3D map alongside incident origin, drone models, and dock billboards.
+- **Incident history and late-joiner summaries:** Audit timeline (`incident_events`) and summary modal showing duration, active/total participant counts, message/observation/annotation counts, and recent highlights for late joiners.
+- **Drone telemetry and freshness indicators:** Real-time telemetry panel and device list computing `Live`, `Delayed`, `Stale`, `Disconnected`, and `Unavailable` states from payload timestamps without treating retained payloads as live.
+- **Video stream viewing and controls:** Floating WebRTC (WHEP) FPV video overlay with drone switching, minimize/restore, and local close controls that leave underlying streams and other participants unaffected.
+- **Reconnection and recovery behaviour:** Automatic Socket.IO room rejoin and full incident-state reconciliation on reconnect, keeping rooms subscribed across `open`/`closed` transitions while mounted.
+- **Responsive incident workspace:** Three-column desktop layout (devices/telemetry, Cesium map + video, participants/feed/history) with mobile/tablet panel tabs and read-only enforcement for closed incidents.
+
+---
+
+## Autonomous QA Testing System
+
+The QA suite tests the running Docker stack using real Chromium browser contexts (including two-browser collaboration tests) without mocking backend REST APIs or Socket.IO:
+
+- **Baseline E2E execution (`npm run qa:baseline`):** Runs pre-flight health and active-fault checks, executes all 12 baseline specs in `e2e/` sequentially (`workers: 1`), and writes structured JSON, Markdown, failure screenshots, and first-retry traces under `qa-reports/runs/`. Retried passes are flagged as `flaky` rather than clean passes.
+- **Environmental fault injection (`npm run qa:faults`):** Runs the 12 baseline specs followed by 4 sequential fault-resilience scenarios (`sim-offline`, `socket-kick`, `socket-refuse`, `video-freeze`) using `FaultController` (`/api/control/fault`). Tests verify that the UI detects the disruption and recovers cleanly, with `finally` cleanup and backend health polling between scenarios.
+- **Controlled application bug injection (`BugRegistry`):** Disabled by default (`ENABLE_BUG_INJECTION=false`). When explicitly enabled on the backend and authenticated via the `x-qa-secret` header (`timingSafeEqual`), `/api/control/bug` allows activating one isolated regression at a time:
+  1. `participant-broadcast-drop` — persists participant join/leave in SQLite but suppresses the Socket.IO room broadcast.
+  2. `auth-bypass-close` — bypasses creator token verification on incident close.
+  3. `message-broadcast-drop` — persists messages in SQLite but suppresses the real-time room broadcast.
+  4. `telemetry-always-live` — emits fresh heartbeat timestamps while the simulator is disconnected, masking stale telemetry.
+  5. `duplicate-participant-rejoin` — inserts a duplicate active participant record on rejoin instead of reactivating the existing one.
+- **Blind evaluation (`npm run qa:blind`):** `scripts/run-blind-eval.mjs` activates one bug at a time and spawns `scripts/run-autonomous-qa.mjs` without passing the active bug's identity. Afterward, it matches failed spec paths in `results.json` against `EXPECTED_DETECTION_MAP`: a non-zero exit alone is not counted as detection (`detected` requires the mapped behavioural spec to fail; unrelated or connection failures are classified `inconclusive`; all-pass is `not_detected`). Every run cleans up via `finally` and signal handlers and verifies `activeBug: null`.
+- **Scope note:** The QA system verifies the implemented behavioural contracts and the five regression classes above; it does not claim to detect arbitrary unspecified bugs.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  FE["Frontend (:4010)<br/>React 18, Vite 5, Cesium, Zustand 5"] <-->|REST + Socket.IO| BE["Backend (:4000)<br/>Express 4, Socket.IO 4.8"]
+  BE <-->|better-sqlite3| DB[("SQLite<br/>WAL + Foreign Keys")]
+  SIM["Simulator<br/>Drone & Dock State Machines"] -->|"/sim namespace"| BE
+  VID["MediaMTX (:8889 WHEP)"] -->|WebRTC Video| FE
+  BE -->|Stream Control| VID
+  EVAL["Blind Evaluator<br/>scripts/run-blind-eval.mjs"] -->|"POST/DELETE /api/control/bug"| BE
+  EVAL -->|Spawns blindly| QA["Autonomous QA Runner<br/>scripts/run-autonomous-qa.mjs"]
+  QA -->|Playwright Chromium| FE
+```
+
+| Directory | Responsibility |
 |---|---|
-| **Docker** | macOS: Docker Desktop. Windows: Docker Desktop with the WSL2 backend enabled. Linux: Docker Engine plus the `docker compose` plugin, and your user in the `docker` group (or prefix commands with `sudo`). Start Docker before the next step. |
-| **Git** | To clone the repo. |
-| **Internet** | For the first image build and for map tiles. Everything else runs locally. |
-| **Free ports** | 4000, 4010, 8554, 8889 and 8189 (udp and tcp). |
+| `protocol/` | Shared TypeScript types (`Incident`, `Participant`, `IncidentMessage`, `MapAnnotation`, `IncidentEvent`, `IncidentSummary`), Socket.IO event constants, and telemetry topic helpers. |
+| `backend/` | Express REST API (`/api/incidents/*`, `/api/control/*`, `/api/health`), Socket.IO room fan-out (`incident:{id}`) and `/sim` namespace, SQLite persistence (`backend/src/db/`), `FaultController`, `BugRegistry`, and control dashboard (`backend/public/dashboard.html`). |
+| `frontend/` | React 18 SPA with Lobby (`/incidents`), 3-column Workspace (`/incidents/:incidentId`), legacy Cockpit (`/cockpit`), Zustand telemetry/incident stores, Cesium 3D map, and WHEP video player. |
+| `simulator/` | Deterministic seeded-RNG drone and dock state machines publishing telemetry over Socket.IO. |
+| `e2e/` | 12 baseline Playwright specs covering creation, joining, messaging, annotations, late joining, lifecycle/auth, participant leave/rejoin, reconnection, telemetry freshness, video controls, isolation, and smoke checks. |
+| `e2e-faults/` | Targeted Playwright specs for `socket-kick`, `socket-refuse`, and `video-freeze` fault-resilience scenarios. |
+| `scripts/` | `run-autonomous-qa.mjs` (baseline/fault orchestrator), `run-blind-eval.mjs` (blind 5-bug evaluator), and `run-video-demo.mjs` (headed slow-motion demo runner). |
 
-Not needed: Node, npm, accounts, API keys.
+---
 
-Check Docker is ready:
+## Technology Stack
 
-```bash
-docker compose version
-```
+- **Frontend:** React 18, TypeScript, Vite 5, React Router 6, Zustand 5, Cesium, `socket.io-client`
+- **Backend:** Node.js, TypeScript, Express 4, Socket.IO 4.8, `better-sqlite3` (SQLite)
+- **Simulation & Video:** Node.js simulator, MediaMTX (RTSP / WebRTC WHEP)
+- **Testing & QA:** Vitest, Testing Library, Supertest, Playwright (`@playwright/test` + Chromium)
+- **Infrastructure:** Docker Compose
 
-## 2. Run it
+---
 
-```bash
-git clone https://github.com/FlytBaseAILabs/flytbase-ahc-swe-qa-hackathon.git
-cd flytbase-ahc-swe-qa-hackathon
-docker compose watch
-```
+## Repository Structure
 
-The first run builds the images and takes a few minutes. When the log says
-`Watch enabled`, open http://localhost:4010. Leave that terminal running: it
-also syncs your code edits into the containers (section 5). Stop with `Ctrl+C`.
-
-Have Node 20 and prefer running without Docker? See [Running without Docker](#running-without-docker).
-
-## 3. Check it works
-
-You should see all three of these within about 30 seconds:
-
-1. The badge in the top bar says **socket connected**.
-2. Four drones (**Drone 1** to **Drone 4**), each with its dock, are in the device list and on the map. Select one; battery,
-   altitude and speed in the telemetry panel have numbers, not dashes.
-3. The video tile plays a looping aerial clip and its label says **live**. Each
-   drone plays a different clip, so switching drones changes the footage.
-
-Now open the control panel at http://localhost:4000/dashboard in a second tab and press
-**Take off** on Drone 1. In the cockpit the status pill goes
-`taking_off` → `in_flight`, the drone climbs to 30 m and flies at 10 m/s in a
-straight line, drawing a track on the map. Press **Land** to bring it down
-where it is.
-
-If any step fails, see [Troubleshooting](#7-troubleshooting).
-
-## 4. Your first change
-
-Keep `docker compose watch` running and the cockpit open. Three steps, each
-smaller than the last one looks.
-
-**Step 1: change a label (30 seconds).** Open
-`frontend/src/pages/CockpitPage.tsx` and change the text `FlytBase Cockpit` in
-the header to anything. Save. The browser tab updates without a reload.
-
-**Step 2: show a value that already arrives (2 minutes).** The battery payload
-carries a `temperature` that the panel does not show. Open
-`frontend/src/components/TelemetryPanel.tsx`, find the `rows` array and add:
-
-```ts
-{ label: 'Battery temp', value: fmt(drone?.battery?.temperature, '°C', 0), testid: 'telemetry-battery-temp' },
-```
-
-Save. A new row shows `30 °C`. Everything the simulator sends is already in
-the store as `data[deviceId][attribute]`; a panel just reads it.
-
-**Step 3: add a value end to end (5 minutes).** Add a link-quality percentage
-to the heartbeat. Three files, one line each:
-
-1. `protocol/src/index.ts`, in `HeartbeatPayload` (optional, because docks send heartbeats too):
-   ```ts
-   link_quality?: number;
-   ```
-2. `simulator/src/drone.ts`, replace the `return` line inside `heartbeat()`:
-   ```ts
-   const away = distanceM(this.home, { latitude: this.latitude, longitude: this.longitude });
-   return { connected: true, system_time: now, device_heartbeat_timestamp: now, link_quality: Math.max(0, Math.round(100 - away / 50)) };
-   ```
-3. `frontend/src/components/TelemetryPanel.tsx`, in `rows`:
-   ```ts
-   { label: 'Link', value: fmt(drone?.heartbeat?.link_quality, '%', 0), testid: 'telemetry-link' },
-   ```
-
-Save all three. The simulator and backend containers restart (a second or
-two), the panel shows `Link 100 %`, and it drops as the drone flies away from
-its dock. That is the whole pattern: type it in `protocol`, produce it in
-`simulator`, read it in `frontend`. Commands, faults and new panels follow the
-same three-file shape; see [Where to add things](docs/reference.md#where-to-add-things).
-
-## 5. Editing code
-
-Save the file. That is all.
-
-| You change | What happens |
-|---|---|
-| `frontend/src/**` | Browser updates in place, no reload |
-| `backend/src/**` | Backend container restarts, 1 to 2 s |
-| `simulator/src/**` | Simulator container restarts, 1 to 2 s |
-| `protocol/src/**` | All three above |
-| a `package.json` | That image is rebuilt, about a minute |
-
-Useful commands:
-
-```bash
-docker compose logs -f backend               # logs of one service
-docker compose up --build                    # run without file syncing
-docker compose -f docker-compose.yml up --build   # production-style images (static frontend behind nginx)
-docker compose down                          # stop everything
-```
-
-## 6. What is in the repo
-
-```
+```text
 flytbase-ahc-swe-qa-hackathon/
-├── frontend/       Cockpit UI. React 18 + Vite + Cesium. Served by nginx on :4010.
-├── backend/        Express + socket.io on :4000. Fans telemetry out to browsers,
-│                   exposes the control API, serves the control panel.
-├── simulator/      Drone and dock state machines. Publishes telemetry to the backend.
-├── video/          MediaMTX. Streams one of four bundled clips per drone over WebRTC (WHEP) on :8889.
-├── protocol/       TypeScript types shared by all of the above: topics, payloads, commands.
-├── docs/reference.md  Control API, faults, socket protocol, where to add things.
+├── backend/                # Express API, Socket.IO hub, SQLite DB, fault & bug control
+├── deliverables/           # Design document PDF (deliverables/design-document.pdf)
+├── docs/                   # Starter reference documentation (docs/reference.md)
+├── e2e/                    # 12 baseline Playwright E2E specs
+├── e2e-faults/             # Environmental fault-resilience Playwright specs
+├── frontend/               # React + Cesium + Zustand incident response UI
+├── protocol/               # Shared TypeScript protocol package
+├── scripts/                # Autonomous QA, blind evaluator, and video demo runners
+├── simulator/              # Deterministic drone/dock telemetry simulator
+├── video/                  # MediaMTX config and 4 bundled sample MP4 clips
 ├── docker-compose.yml
-└── .env.example    Every setting, with its default.
+├── docker-compose.override.yml
+├── playwright.config.ts
+├── playwright.faults.config.ts
+├── playwright.video-demo.config.ts
+├── .env.example
+└── package.json
 ```
 
-How data flows:
+---
 
-```
- Browser :4010            Backend :4000                    Simulator (internal :4100)
-┌──────────────┐ socket.io ┌──────────────┐ socket.io /sim ┌──────────────────┐
-│ Cockpit      │◄─────────►│ Express +    │◄──────────────│ N docks + drones │
-│ React+Cesium │           │ socket.io    │  HTTP control  │ takeoff / land   │
-└──────────────┘           │ + dashboard  │───────────────►│ fixed heading    │
-       │ WebRTC (WHEP)     └──────┬───────┘                └──────────────────┘
-       ▼                          │ MediaMTX API
-┌──────────────┐                  ▼
-│ Video :8889  │◄─────── one looping clip stream per drone (ffmpeg inside MediaMTX)
-└──────────────┘
-```
+## Prerequisites & Setup
 
-Each folder has its own README with more detail.
+- **Docker Desktop** (with `docker compose`)
+- **Node.js 20+** and **npm** (for running unit tests, typechecks, Playwright, and QA scripts on the host)
+- **Internet access** (for initial Docker image builds and Cesium map tiles)
 
-## 7. Troubleshooting
-
-| Symptom | Cause and fix |
-|---|---|
-| Map is black or blank | Tiles need internet. Try `MAP_TILES=osm` in `.env`. |
-| Video tile says `off` | `docker compose logs video backend`. Start it from the control panel. |
-| Video stays black on Windows | Docker Desktop needs WSL2. Ports 8889 and 8189 (udp and tcp) must be free. |
-| Windows: `frontend` restarts with `99-cockpit-config.sh: not found` | The clone has CRLF line endings. Pull the latest `main` (it ships `.gitattributes` and a Dockerfile fix) and run `docker compose build --no-cache frontend`. |
-| Badge says `socket disconnected` | Backend not up yet. `curl localhost:4000/api/health`. |
-| Port 4010 or 4000 already in use | Change `ports:` in `docker-compose.yml` and `API_URL` in `.env`. |
-| Changes not showing up | Use `docker compose watch`, not `up`. Or rebuild that service: `docker compose up --build -d frontend`. |
-| Everything is weird | `docker compose down && docker compose up --build`. Nothing persists between restarts. |
-
-## Running without Docker
-
-If you already have Node 20, the backend, simulator and frontend can run with
-npm. Only the video server stays in Docker.
+### 1. Install Dependencies & Playwright Browser
 
 ```bash
 npm install
-docker compose up -d video
-npm run dev
+npx playwright install chromium
 ```
 
-`npm run dev` starts all three with colour-coded logs. The cockpit is then on
-http://localhost:5173 and the control panel on http://localhost:4000/dashboard.
-Hot reload works the same way. If the video tile says `off`, the video
-container is not running.
+### 2. Start the Application Stack
+
+```bash
+docker compose up -d --build
+```
+
+*(Or `docker compose watch` during active development.)*
+
+To enable controlled bug injection on the backend for blind evaluation or video demos (disabled by default):
+
+```bash
+# Set your own secret in .env or export BUG_INJECTION_SECRET in your shell
+ENABLE_BUG_INJECTION=true docker compose up -d backend
+```
+
+### 3. Run Unit, Typecheck, and QA Commands
+
+```bash
+npm run typecheck          # TypeScript checks across protocol, backend, simulator, frontend
+npm test                   # Vitest unit/integration suites across all workspaces
+npm run test:e2e           # Run the 12 Playwright E2E specs directly
+npm run qa:baseline        # Pre-flight checks + 12-spec baseline with QA report generation
+npm run qa:faults          # Baseline + 4 environmental fault-resilience scenarios
+npm run qa:blind           # Blind 5-bug injection & detection evaluation
+npm run qa:video-demo      # Headed slow-motion demo for message-broadcast-drop & auth-bypass-close
+```
+
+---
+
+## Accessing the Application
+
+| URL | Purpose |
+|---|---|
+| `http://127.0.0.1:4010/incidents` | **Incident Lobby** — browse open/closed incidents and create new ones |
+| `http://127.0.0.1:4010/incidents/:id` | **Incident Workspace** — collaborative map, telemetry, video, participants, feed, and history |
+| `http://127.0.0.1:4010/cockpit` | **Starter Cockpit** — single-operator drone cockpit view |
+| `http://127.0.0.1:4000/dashboard` | **Control Panel** — simulator start/stop/reset, drone commands, and manual fault controls |
+| `http://127.0.0.1:4000/api/health` | **Health Endpoint** — backend, simulator, and video service status |
+
+*(Note: `127.0.0.1` is used by default for local host URLs to avoid IPv6 `::1` localhost resolution delays on Windows.)*
+
+---
+
+## Results (Development & Local Testing Runs)
+
+The following results were recorded during local development and testing against the Docker Compose stack (not independently verified production results):
+
+- **Baseline QA (`npm run qa:baseline`):** 12 passed, 0 failed, 0 flaky.
+- **Environmental Fault Scenarios (`npm run qa:faults`):** All 4 scenarios (`sim-offline`, `socket-kick`, `socket-refuse`, `video-freeze`) passed with post-run cleanup verified.
+- **Blind Bug Evaluation (`npm run qa:blind`):** All 5 injected bugs (`participant-broadcast-drop`, `auth-bypass-close`, `message-broadcast-drop`, `telemetry-always-live`, `duplicate-participant-rejoin`) classified as `detected`, exiting with code `0` and `activeBug: null` afterward.
+
+---
+
+## Design Decisions, Trade-offs & Limitations
+
+- **SQLite (`better-sqlite3`) instead of an external database server:** Keeps setup self-contained with WAL mode and foreign keys, at the cost of single-node storage.
+- **Capability tokens instead of full user accounts:** Creator close/reopen authorization uses a per-incident SHA-256 hashed token stored in SQLite rather than enterprise authentication or RBAC.
+- **Sequential Playwright execution (`workers: 1`):** Prevents cross-test interference on the shared Docker simulator and MediaMTX streams, trading parallel speed for determinism.
+- **Simulated hardware & known test gaps:** Drones, telemetry, and looping video clips are simulated; the E2E suite does not cover exhaustive accessibility, load/performance, multi-viewport responsive matrices, geospatial coordinate accuracy, or pixel-level frozen-frame video detection.
+
+---
+
+## Acknowledgements
+
+Thanks to [FlytBase](https://github.com/FlytBaseAILabs/flytbase-ahc-swe-qa-hackathon) for providing the original starter repository, drone simulator, MediaMTX setup, and cockpit foundation.

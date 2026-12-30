@@ -9,6 +9,10 @@ export class RetainedStore {
     return this.byTopic.get(topic);
   }
 
+  keys(): IterableIterator<string> {
+    return this.byTopic.keys();
+  }
+
   clear(): void {
     this.byTopic.clear();
   }

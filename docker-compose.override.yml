@@ -14,6 +14,9 @@
 
 services:
   backend:
+    environment:
+      ENABLE_BUG_INJECTION: ${ENABLE_BUG_INJECTION:-false}
+      BUG_INJECTION_SECRET: ${BUG_INJECTION_SECRET:-qa-bug-secret}
     develop:
       watch:
         - path: ./backend/src

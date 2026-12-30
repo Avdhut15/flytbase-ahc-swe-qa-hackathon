@@ -16,4 +16,7 @@ export const config = {
     .map((s) => s.trim())
     .filter(Boolean),
   videoAutostart: (env.VIDEO_AUTOSTART ?? 'true') === 'true',
+  dbPath: env.DB_PATH ?? './data/incidents.db',
+  enableBugInjection: env.ENABLE_BUG_INJECTION === 'true',
+  bugInjectionSecret: env.BUG_INJECTION_SECRET ?? 'qa-bug-secret',
 };

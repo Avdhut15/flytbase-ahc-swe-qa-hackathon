@@ -1,3 +1,6 @@
+import { useEffect, useState } from 'react';
+import { socketClient, type SocketStatus } from '../socket/socket-client';
+import { getTelemetryFreshness } from '../store/freshness';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
 
@@ -16,6 +19,18 @@ export function TelemetryPanel() {
   const selected = useTelemetryStore((s) => s.selectedDeviceId);
   const devices = useTelemetryStore((s) => s.devices);
   const data = useTelemetryStore((s) => s.data);
+  const [socketStatus, setSocketStatus] = useState<SocketStatus>(socketClient.status);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setSocketStatus(socketClient.status);
+    const off = socketClient.onStatus(setSocketStatus);
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      off();
+      clearInterval(timer);
+    };
+  }, []);
 
   const device = devices.find((d) => d.id === selected);
   const droneId = device?.type === 'drone' ? device.id : device?.droneId;
@@ -25,6 +40,7 @@ export function TelemetryPanel() {
   const pos = drone?.global_position;
   const wind = dock?.weather.wind;
   const status = drone?.flight_status?.flight_status ?? 'unknown';
+  const freshness = getTelemetryFreshness(drone, socketStatus, now);
 
   const rows: Array<{ label: string; value: string; testid: string }> = [
     { label: 'Battery', value: fmt(drone?.battery?.percent, '%', 0), testid: TESTIDS.telemetryBattery },
@@ -46,8 +62,11 @@ export function TelemetryPanel() {
     <section className="panel">
       <h2 className="panel-title">
         <span>Drone Telemetry{device ? ` · ${device.name}` : ''}</span>
-        <span data-testid={TESTIDS.statusFlight} className={`pill pill-${status}`}>
-          {status}
+        <span className="device-pills">
+          <span className={`pill pill-freshness-${freshness}`}>{freshness}</span>
+          <span data-testid={TESTIDS.statusFlight} className={`pill pill-${status}`}>
+            {status}
+          </span>
         </span>
       </h2>
       <dl className="telemetry">

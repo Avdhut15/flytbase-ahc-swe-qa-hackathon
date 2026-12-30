@@ -1,7 +1,13 @@
 import type { Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
-import { CLIENT_EVENTS, SIM_EVENTS } from '@cockpit/protocol';
-import type { Command, CommandAck, PublishMessage } from '@cockpit/protocol';
+import { CLIENT_EVENTS, INCIDENT_EVENTS, SIM_EVENTS, incidentRoom } from '@cockpit/protocol';
+import type {
+  Command,
+  CommandAck,
+  IncidentRoomAck,
+  IncidentRoomRequest,
+  PublishMessage,
+} from '@cockpit/protocol';
 import type { RetainedStore } from './retained.js';
 import type { FaultController } from '../control/faults.js';
 
@@ -13,11 +19,14 @@ export interface SocketDeps {
   onSimStatus: (connected: boolean) => void;
   /** Set after construction so the controller can kick sockets through the hub. */
   faults?: () => FaultController | undefined;
+  /** Validates whether a client is allowed to join an incident room. */
+  canJoinIncident?: (incidentId: string) => IncidentRoomAck;
 }
 
 export interface SocketHub {
   io: Server;
   publish: (msg: PublishMessage) => void;
+  emitToRoom: (room: string, event: string, payload: unknown) => void;
   kickClients: () => void;
   kickSimulator: () => void;
 }
@@ -62,6 +71,28 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
       }
       reply(await deps.onCommand(cmd));
     });
+
+    socket.on(INCIDENT_EVENTS.JOIN_ROOM, (req: IncidentRoomRequest, ack?: (res: IncidentRoomAck) => void) => {
+      const id = typeof req?.incidentId === 'string' ? req.incidentId.trim() : '';
+      if (!id) {
+        return ack?.({ ok: false, error: 'invalid incidentId' });
+      }
+      const check = deps.canJoinIncident ? deps.canJoinIncident(id) : { ok: true };
+      if (!check.ok) {
+        return ack?.(check);
+      }
+      socket.join(incidentRoom(id));
+      ack?.({ ok: true });
+    });
+
+    socket.on(INCIDENT_EVENTS.LEAVE_ROOM, (req: IncidentRoomRequest, ack?: (res: IncidentRoomAck) => void) => {
+      const id = typeof req?.incidentId === 'string' ? req.incidentId.trim() : '';
+      if (!id) {
+        return ack?.({ ok: false, error: 'invalid incidentId' });
+      }
+      socket.leave(incidentRoom(id));
+      ack?.({ ok: true });
+    });
   });
 
   const sim = io.of('/sim');
@@ -81,6 +112,9 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
   return {
     io,
     publish,
+    emitToRoom: (room: string, event: string, payload: unknown) => {
+      io.of('/').to(room).emit(event, payload);
+    },
     kickClients: () => io.of('/').disconnectSockets(true),
     kickSimulator: () => sim.disconnectSockets(true),
   };

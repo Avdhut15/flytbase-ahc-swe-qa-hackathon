@@ -1,5 +1,6 @@
 import { io, type Socket } from 'socket.io-client';
-import { CLIENT_EVENTS } from '@cockpit/protocol';
+import { CLIENT_EVENTS, INCIDENT_EVENTS } from '@cockpit/protocol';
+import type { IncidentRoomAck } from '@cockpit/protocol';
 
 export type SocketStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
@@ -13,6 +14,8 @@ export class SocketClient {
 
   private socket: Socket | null = null;
   private handlers = new Map<string, Set<Handler>>();
+  private eventHandlers = new Map<string, Set<Handler>>();
+  private incidentRooms = new Map<string, number>();
   private statusListeners = new Set<(s: SocketStatus) => void>();
 
   connect(url: string, orgId: string): void {
@@ -30,6 +33,9 @@ export class SocketClient {
       this.setStatus('connected');
       for (const topic of this.handlers.keys()) {
         socket.emit(CLIENT_EVENTS.SUBSCRIBE, { topic });
+      }
+      for (const incidentId of this.incidentRooms.keys()) {
+        socket.emit(INCIDENT_EVENTS.JOIN_ROOM, { incidentId });
       }
     });
 
@@ -62,8 +68,13 @@ export class SocketClient {
 
     socket.onAny((event: string, payload: unknown) => {
       const set = this.handlers.get(event);
-      if (!set) return;
-      for (const h of set) h(payload);
+      if (set) {
+        for (const h of set) h(payload);
+      }
+      const eventSet = this.eventHandlers.get(event);
+      if (eventSet) {
+        for (const h of eventSet) h(payload);
+      }
     });
   }
 
@@ -100,6 +111,54 @@ export class SocketClient {
         this.handlers.delete(topic);
         if (this.socket?.connected) this.socket.emit(CLIENT_EVENTS.UNSUBSCRIBE, { topic });
       }
+    };
+  }
+
+  /** Ref-counted: joins the incident room on the first caller and re-joins on reconnect. */
+  joinIncidentRoom(incidentId: string, ack?: (res: IncidentRoomAck) => void): void {
+    const id = incidentId.trim();
+    if (!id) {
+      ack?.({ ok: false, error: 'invalid incidentId' });
+      return;
+    }
+    const prev = this.incidentRooms.get(id) ?? 0;
+    this.incidentRooms.set(id, prev + 1);
+    if (prev === 0 && this.socket?.connected) {
+      this.socket.emit(INCIDENT_EVENTS.JOIN_ROOM, { incidentId: id }, ack);
+    } else if (prev > 0) {
+      ack?.({ ok: true });
+    }
+  }
+
+  /** Ref-counted: leaves the incident room when the last caller leaves. */
+  leaveIncidentRoom(incidentId: string): void {
+    const id = incidentId.trim();
+    const prev = this.incidentRooms.get(id);
+    if (!prev) return;
+    if (prev <= 1) {
+      this.incidentRooms.delete(id);
+      if (this.socket?.connected) {
+        this.socket.emit(INCIDENT_EVENTS.LEAVE_ROOM, { incidentId: id });
+      }
+    } else {
+      this.incidentRooms.set(id, prev - 1);
+    }
+  }
+
+  /** Registers a listener for an incident Socket.IO event without triggering telemetry Subscribe. */
+  onIncidentEvent<T = unknown>(event: string, handler: (payload: T) => void): () => void {
+    let set = this.eventHandlers.get(event);
+    if (!set) {
+      set = new Set();
+      this.eventHandlers.set(event, set);
+    }
+    const wrapped = handler as Handler;
+    set.add(wrapped);
+    return () => {
+      const current = this.eventHandlers.get(event);
+      if (!current) return;
+      current.delete(wrapped);
+      if (current.size === 0) this.eventHandlers.delete(event);
     };
   }
 

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Cesium from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
-import type { DeviceInfo } from '@cockpit/protocol';
+import type { DeviceInfo, MapAnnotationKind } from '@cockpit/protocol';
+import { createAnnotation, deleteAnnotation } from '../api/incidents';
 import { config, type MapTerrain, type MapTiles } from '../config';
+import { useIncidentStore, type IncidentState } from '../store/incident.store';
 import { useTelemetryStore, type TelemetryState } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
 
@@ -14,12 +16,12 @@ const COLOR_TRACK = Cesium.Color.fromCssColorString('#6D8AD3');
 
 /* Cockpit map assets (apps/cockpit/public/assets), copied into public/assets. */
 const DOCK_ICON = {
-  onlineSelected: 'assets/docks/online-selected-dock.svg',
-  onlineUnselected: 'assets/docks/online-unselected-dock.svg',
-  offlineSelected: 'assets/docks/offline-selected-dock.svg',
-  offlineUnselected: 'assets/docks/offline-unselected-dock.svg',
+  onlineSelected: '/assets/docks/online-selected-dock.svg',
+  onlineUnselected: '/assets/docks/online-unselected-dock.svg',
+  offlineSelected: '/assets/docks/offline-selected-dock.svg',
+  offlineUnselected: '/assets/docks/offline-unselected-dock.svg',
 };
-const DRONE_MODEL = { selected: 'assets/models/drone-model.glb', unselected: 'assets/models/unSelected-drone.glb' };
+const DRONE_MODEL = { selected: '/assets/models/drone-model.glb', unselected: '/assets/models/unSelected-drone.glb' };
 /* DEFAULT_DRONE_MODEL_STYLE in libs/shared/map devices-entities-sytles.ts */
 const DRONE_MODEL_STYLE = { minimumPixelSize: 86, maximumScale: 300, scale: 1.0 };
 const DOCK_SCALE_BY_DISTANCE = new Cesium.NearFarScalar(500, 0.9, 8000, 0.4);
@@ -308,7 +310,109 @@ function syncEntities(
   }
 
   for (const entity of viewer.entities.values.slice()) {
-    if (!byId.has(ownerId(String(entity.id)))) viewer.entities.remove(entity);
+    const id = String(entity.id);
+    if (id.startsWith('incident-origin:') || id.startsWith('annotation:')) continue;
+    if (!byId.has(ownerId(id))) viewer.entities.remove(entity);
+  }
+
+  viewer.scene.requestRender();
+}
+
+const INCIDENT_ORIGIN_PREFIX = 'incident-origin:';
+const ANNOTATION_PREFIX = 'annotation:';
+
+function syncIncidentEntities(
+  viewer: Cesium.Viewer,
+  state: IncidentState,
+  ground: Map<string, number>,
+): void {
+  const validIds = new Set<string>();
+  const { incident, annotations } = state;
+
+  if (incident) {
+    const originId = `${INCIDENT_ORIGIN_PREFIX}${incident.id}`;
+    validIds.add(originId);
+    const h = groundHeight(viewer, ground, originId, incident.longitude, incident.latitude);
+    const entity = viewer.entities.getOrCreateEntity(originId);
+    entity.position = new Cesium.ConstantPositionProperty(
+      Cesium.Cartesian3.fromDegrees(incident.longitude, incident.latitude, h),
+    );
+    if (!entity.point) {
+      entity.point = new Cesium.PointGraphics({
+        pixelSize: 14,
+        color: Cesium.Color.ORANGERED,
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: 2,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+      entity.label = new Cesium.LabelGraphics({
+        font: '13px Inter, sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -14),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+    }
+    entity.label!.text = new Cesium.ConstantProperty(`Incident: ${incident.title}`);
+  }
+
+  for (const ann of annotations) {
+    const annEntityId = `${ANNOTATION_PREFIX}${ann.id}`;
+    validIds.add(annEntityId);
+    const h = groundHeight(viewer, ground, annEntityId, ann.longitude, ann.latitude);
+    const entity = viewer.entities.getOrCreateEntity(annEntityId);
+    entity.position = new Cesium.ConstantPositionProperty(
+      Cesium.Cartesian3.fromDegrees(ann.longitude, ann.latitude, h),
+    );
+
+    if (ann.kind === 'zone' && ann.radiusMeters) {
+      entity.point = undefined;
+      if (!entity.ellipse) {
+        entity.ellipse = new Cesium.EllipseGraphics({
+          material: Cesium.Color.ORANGE.withAlpha(0.25),
+          outline: true,
+          outlineColor: Cesium.Color.ORANGE,
+          outlineWidth: 2,
+        });
+      }
+      entity.ellipse.semiMajorAxis = new Cesium.ConstantProperty(ann.radiusMeters);
+      entity.ellipse.semiMinorAxis = new Cesium.ConstantProperty(ann.radiusMeters);
+    } else {
+      entity.ellipse = undefined;
+      if (!entity.point) {
+        entity.point = new Cesium.PointGraphics({
+          pixelSize: 11,
+          color: Cesium.Color.GOLD,
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        });
+      }
+    }
+
+    if (!entity.label) {
+      entity.label = new Cesium.LabelGraphics({
+        font: '12px Inter, sans-serif',
+        fillColor: Cesium.Color.GOLD,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -12),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+    }
+    entity.label.text = new Cesium.ConstantProperty(`${ann.label} (${ann.authorName})`);
+  }
+
+  for (const entity of viewer.entities.values.slice()) {
+    const id = String(entity.id);
+    if ((id.startsWith(INCIDENT_ORIGIN_PREFIX) || id.startsWith(ANNOTATION_PREFIX)) && !validIds.has(id)) {
+      viewer.entities.remove(entity);
+    }
   }
 
   viewer.scene.requestRender();
@@ -334,6 +438,17 @@ export function CesiumMap() {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
   const [view, setViewState] = useState<MapView>('3d');
+  const [annotationMode, setAnnotationMode] = useState<'none' | MapAnnotationKind>('none');
+  const [zoneRadius, setZoneRadius] = useState<number>(100);
+  const annotationModeRef = useRef<'none' | MapAnnotationKind>('none');
+  const zoneRadiusRef = useRef<number>(100);
+
+  annotationModeRef.current = annotationMode;
+  zoneRadiusRef.current = zoneRadius;
+
+  const incident = useIncidentStore((s) => s.incident);
+  const currentParticipant = useIncidentStore((s) => s.currentParticipant);
+  const canAnnotate = incident?.status === 'open' && Boolean(currentParticipant?.isActive);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -349,9 +464,56 @@ export function CesiumMap() {
 
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     handler.setInputAction((movement: Cesium.ScreenSpaceEventHandler.PositionedEvent) => {
+      const mode = annotationModeRef.current;
+      const incState = useIncidentStore.getState();
+
+      if (mode !== 'none' && incState.incident?.status === 'open' && incState.currentParticipant?.isActive) {
+        const ray = viewer.camera.getPickRay(movement.position);
+        const cartesian =
+          (ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined) ??
+          viewer.camera.pickEllipsoid(movement.position, viewer.scene.globe.ellipsoid);
+        if (!cartesian) return;
+        const carto = Cesium.Cartographic.fromCartesian(cartesian);
+        const latitude = Cesium.Math.toDegrees(carto.latitude);
+        const longitude = Cesium.Math.toDegrees(carto.longitude);
+        const label = window.prompt(`Label for ${mode} annotation:`);
+        if (!label || !label.trim()) return;
+        const radiusMeters = mode === 'zone' ? Math.max(1, zoneRadiusRef.current || 100) : undefined;
+        void createAnnotation(incState.incident.id, {
+          participantId: incState.currentParticipant.id,
+          label: label.trim(),
+          kind: mode,
+          latitude,
+          longitude,
+          ...(radiusMeters !== undefined ? { radiusMeters } : {}),
+        })
+          .then((res) => {
+            incState.appendAnnotation(res.annotation);
+            setAnnotationMode('none');
+          })
+          .catch(() => undefined);
+        return;
+      }
+
       const picked = viewer.scene.pick(movement.position);
       const entityId = picked?.id instanceof Cesium.Entity ? String(picked.id.id) : null;
       if (!entityId) return;
+
+      if (entityId.startsWith(ANNOTATION_PREFIX)) {
+        if (incState.incident?.status === 'open' && incState.currentParticipant?.isActive) {
+          const annId = entityId.slice(ANNOTATION_PREFIX.length);
+          const ann = incState.annotations.find((a) => a.id === annId);
+          if (ann && window.confirm(`Delete annotation "${ann.label}"?`)) {
+            void deleteAnnotation(incState.incident.id, ann.id, {
+              participantId: incState.currentParticipant.id,
+            })
+              .then(() => incState.removeAnnotation(ann.id))
+              .catch(() => undefined);
+          }
+        }
+        return;
+      }
+
       const deviceId = ownerId(entityId);
       if (entityId.startsWith('track:')) return;
       const { devices, select } = useTelemetryStore.getState();
@@ -359,13 +521,18 @@ export function CesiumMap() {
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
     syncEntities(viewer, useTelemetryStore.getState(), flownHome, ground);
-    const unsubscribe = useTelemetryStore.subscribe((state) => {
+    syncIncidentEntities(viewer, useIncidentStore.getState(), ground);
+    const unsubscribeTelemetry = useTelemetryStore.subscribe((state) => {
       syncEntities(viewer, state, flownHome, ground);
       panToDevice(viewer, state, lastPanSeq, ground);
     });
+    const unsubscribeIncident = useIncidentStore.subscribe((state) => {
+      syncIncidentEntities(viewer, state, ground);
+    });
 
     return () => {
-      unsubscribe();
+      unsubscribeTelemetry();
+      unsubscribeIncident();
       handler.destroy();
       viewerRef.current = null;
       viewer.destroy();
@@ -395,6 +562,34 @@ export function CesiumMap() {
             {v.toUpperCase()}
           </button>
         ))}
+        {canAnnotate && (
+          <>
+            <button
+              type="button"
+              className={annotationMode === 'marker' ? 'active' : undefined}
+              onClick={() => setAnnotationMode((m) => (m === 'marker' ? 'none' : 'marker'))}
+            >
+              + Marker
+            </button>
+            <button
+              type="button"
+              className={annotationMode === 'zone' ? 'active' : undefined}
+              onClick={() => setAnnotationMode((m) => (m === 'zone' ? 'none' : 'zone'))}
+            >
+              + Zone
+            </button>
+            {annotationMode === 'zone' && (
+              <input
+                type="number"
+                min={1}
+                value={zoneRadius}
+                onChange={(e) => setZoneRadius(Number(e.target.value))}
+                aria-label="Zone radius (m)"
+                style={{ width: 64 }}
+              />
+            )}
+          </>
+        )}
       </div>
     </>
   );

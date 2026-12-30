@@ -138,4 +138,27 @@ describe('SocketClient', () => {
     fake.active = true;
     vi.useRealTimers();
   });
+
+  it('joins, leaves, re-joins incident rooms on reconnect, and cleans up incident event listeners', () => {
+    const client = new SocketClient();
+    client.connect('http://x', 'org');
+    client.joinIncidentRoom('inc-1');
+    expect(fake.emit).not.toHaveBeenCalled();
+
+    fake.connected = true;
+    fake.fire('connect');
+    expect(fake.emit).toHaveBeenCalledWith('incident:join_room', { incidentId: 'inc-1' });
+
+    const onJoined = vi.fn();
+    const off = client.onIncidentEvent('incident:participant_joined', onJoined);
+    for (const cb of fake.anyListeners) cb('incident:participant_joined', { incidentId: 'inc-1', participant: { id: 'p1' } });
+    expect(onJoined).toHaveBeenCalledTimes(1);
+
+    off();
+    for (const cb of fake.anyListeners) cb('incident:participant_joined', { incidentId: 'inc-1', participant: { id: 'p2' } });
+    expect(onJoined).toHaveBeenCalledTimes(1);
+
+    client.leaveIncidentRoom('inc-1');
+    expect(fake.emit).toHaveBeenCalledWith('incident:leave_room', { incidentId: 'inc-1' });
+  });
 });

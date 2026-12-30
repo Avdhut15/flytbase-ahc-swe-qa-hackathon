@@ -217,3 +217,208 @@ export interface ActiveFault {
   until: number | null;
   value?: number;
 }
+
+export type IncidentSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export const INCIDENT_SEVERITIES: IncidentSeverity[] = ['low', 'medium', 'high', 'critical'];
+
+export type IncidentStatus = 'open' | 'closed';
+
+export interface Incident {
+  id: string;
+  title: string;
+  description: string;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  latitude: number;
+  longitude: number;
+  createdBy: string;
+  createdAt: number;
+  closedAt: number | null;
+}
+
+export interface CreateIncidentRequest {
+  title: string;
+  description?: string;
+  severity: IncidentSeverity;
+  latitude: number;
+  longitude: number;
+  createdBy: string;
+}
+
+export interface Participant {
+  id: string;
+  incidentId: string;
+  displayName: string;
+  joinedAt: number;
+  leftAt: number | null;
+  isActive: boolean;
+}
+
+export interface JoinIncidentRequest {
+  displayName: string;
+  participantId?: string;
+}
+
+export interface LeaveIncidentRequest {
+  participantId: string;
+}
+
+export interface CloseIncidentRequest {
+  actorName: string;
+  creatorToken?: string;
+}
+
+export interface ReopenIncidentRequest {
+  actorName: string;
+  creatorToken?: string;
+}
+
+export const INCIDENT_EVENTS = {
+  JOIN_ROOM: 'incident:join_room',
+  LEAVE_ROOM: 'incident:leave_room',
+  PARTICIPANT_JOINED: 'incident:participant_joined',
+  PARTICIPANT_LEFT: 'incident:participant_left',
+  MESSAGE_CREATED: 'incident:message_created',
+  ANNOTATION_CREATED: 'incident:annotation_created',
+  ANNOTATION_DELETED: 'incident:annotation_deleted',
+  CLOSED: 'incident:closed',
+  REOPENED: 'incident:reopened',
+} as const;
+
+export function incidentRoom(incidentId: string): string {
+  return `incident:${incidentId}`;
+}
+
+export interface IncidentRoomRequest {
+  incidentId: string;
+}
+
+export interface IncidentRoomAck {
+  ok: boolean;
+  error?: string;
+}
+
+export interface IncidentParticipantJoinedPayload {
+  incidentId: string;
+  participant: Participant;
+  event?: IncidentEvent;
+}
+
+export interface IncidentParticipantLeftPayload {
+  incidentId: string;
+  participant: Participant;
+  event?: IncidentEvent;
+}
+
+export interface IncidentClosedPayload {
+  incidentId: string;
+  incident: Incident;
+  event?: IncidentEvent;
+}
+
+export interface IncidentReopenedPayload {
+  incidentId: string;
+  incident: Incident;
+  event?: IncidentEvent;
+}
+
+export type IncidentMessageKind = 'message' | 'observation';
+
+export const INCIDENT_MESSAGE_KINDS: IncidentMessageKind[] = ['message', 'observation'];
+
+export interface IncidentMessage {
+  id: string;
+  incidentId: string;
+  participantId: string | null;
+  authorName: string;
+  kind: IncidentMessageKind;
+  body: string;
+  deviceId?: string;
+  createdAt: number;
+}
+
+export interface CreateIncidentMessageRequest {
+  participantId: string;
+  kind: IncidentMessageKind;
+  body: string;
+  deviceId?: string;
+}
+
+export interface IncidentMessageCreatedPayload {
+  incidentId: string;
+  message: IncidentMessage;
+  event?: IncidentEvent;
+}
+
+export type MapAnnotationKind = 'marker' | 'zone';
+
+export const MAP_ANNOTATION_KINDS: MapAnnotationKind[] = ['marker', 'zone'];
+
+export interface MapAnnotation {
+  id: string;
+  incidentId: string;
+  authorName: string;
+  label: string;
+  kind: MapAnnotationKind;
+  latitude: number;
+  longitude: number;
+  radiusMeters?: number;
+  createdAt: number;
+}
+
+export interface CreateMapAnnotationRequest {
+  participantId: string;
+  label: string;
+  kind: MapAnnotationKind;
+  latitude: number;
+  longitude: number;
+  radiusMeters?: number;
+}
+
+export interface DeleteMapAnnotationRequest {
+  participantId: string;
+}
+
+export interface IncidentAnnotationCreatedPayload {
+  incidentId: string;
+  annotation: MapAnnotation;
+  event?: IncidentEvent;
+}
+
+export interface IncidentAnnotationDeletedPayload {
+  incidentId: string;
+  annotationId: string;
+  event?: IncidentEvent;
+}
+
+export type IncidentEventType =
+  | 'incident_created'
+  | 'participant_joined'
+  | 'participant_left'
+  | 'message_created'
+  | 'observation_created'
+  | 'annotation_created'
+  | 'annotation_deleted'
+  | 'incident_closed'
+  | 'incident_reopened';
+
+export interface IncidentEvent {
+  id: string;
+  incidentId: string;
+  actorName: string;
+  eventType: IncidentEventType;
+  summary: string;
+  metadata?: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface IncidentSummary {
+  duration: number;
+  totalParticipants: number;
+  activeParticipants: number;
+  messageCount: number;
+  observationCount: number;
+  annotationCount: number;
+  recentHighlights: IncidentEvent[];
+}

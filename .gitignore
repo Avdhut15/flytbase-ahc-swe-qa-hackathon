@@ -1,5 +1,33 @@
+# Dependencies and build output
 node_modules
 dist
+
+# Environment files (keep .env.example)
 .env
+.env.*
+!.env.example
+
+# SQLite databases and journals
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backend/data/
+
+# Playwright and autonomous QA artifacts
+playwright-report/
+test-results/
+qa-reports/
+playwright/.cache/
+
+# Logs and temporary files
 *.log
+*.tmp
+tmp/
+
+# OS and IDE files
 .DS_Store
+Thumbs.db
+.vscode/
+.idea/
